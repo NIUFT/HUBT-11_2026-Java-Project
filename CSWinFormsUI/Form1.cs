@@ -23,6 +23,10 @@ namespace CSWinFormsUI
         private string _filterCol = "*";
         private int _filterOpIndex = 0;
         private string _filterVal = "";
+        private string _currentServer = "localhost";
+        private bool _useWindowsAuth = true;
+        private string _sqlUsername = "";
+        private string _sqlPassword = "";
         private Process _backendProcess;
         public Form1()
         {
@@ -40,19 +44,31 @@ namespace CSWinFormsUI
 
         // --- File & Options ---
 
-        private void mnuSelectDb_Click(object sender, EventArgs e)
+        private async void mnuSelectDb_Click(object sender, EventArgs e)
         {
             using (var dlg = new SelectDatabaseDialog(
                 T("Select Database", "Chọn cơ sở dữ liệu", "選擇資料庫"),
                 T("Database name:", "Tên cơ sở dữ liệu:", "資料庫名稱："),
+                _currentServer,
                 _currentDbName ?? "CSDL_QLSV",
+                _useWindowsAuth,
+                _sqlUsername,
+                _sqlPassword,
                 T("OK", "Đồng ý", "確定"),
                 T("Cancel", "Hủy", "取消")))
             {
                 if (dlg.ShowDialog(this) == DialogResult.OK && !string.IsNullOrWhiteSpace(dlg.DatabaseName))
                 {
+                    _currentServer = string.IsNullOrWhiteSpace(dlg.ServerInstance) ? "localhost" : dlg.ServerInstance;
                     _currentDbName = dlg.DatabaseName;
+                    _useWindowsAuth = dlg.UseWindowsAuth;
+                    _sqlUsername = _useWindowsAuth ? "" : dlg.SqlUsername;
+                    _sqlPassword = _useWindowsAuth ? "" : dlg.SqlPassword;
                     UpdateWindowTitle();
+
+                    StopBackendProcessIfOwned();
+                    await EnsureBackendRunningAsync();
+                    await LoadSelectedTableAsync();
                 }
             }
         }
@@ -781,6 +797,14 @@ namespace CSWinFormsUI
 
             try
             {
+                string serverPart = string.IsNullOrWhiteSpace(_currentServer) ? "localhost" : _currentServer.Trim();
+                string dbPart = string.IsNullOrWhiteSpace(_currentDbName) ? "CSDL_QLSV" : _currentDbName.Trim();
+                string hostPart = (serverPart.Contains("\\") || serverPart.Contains(","))
+                    ? serverPart
+                    : serverPart + ":1433";
+                string authPart = _useWindowsAuth ? "integratedSecurity=true;" : "";
+                string jdbcUrl = $"jdbc:sqlserver://{hostPart};databaseName={dbPart};{authPart}encrypt=true;trustServerCertificate=true";
+
                 var psi = new ProcessStartInfo
                 {
                     FileName = javaExe,
@@ -789,6 +813,9 @@ namespace CSWinFormsUI
                     UseShellExecute = false,
                     CreateNoWindow = true
                 };
+                psi.EnvironmentVariables["SPRING_DATASOURCE_URL"] = jdbcUrl;
+                psi.EnvironmentVariables["SPRING_DATASOURCE_USERNAME"] = _useWindowsAuth ? "" : (_sqlUsername ?? "");
+                psi.EnvironmentVariables["SPRING_DATASOURCE_PASSWORD"] = _useWindowsAuth ? "" : (_sqlPassword ?? "");
 
                 _backendProcess = Process.Start(psi);
 

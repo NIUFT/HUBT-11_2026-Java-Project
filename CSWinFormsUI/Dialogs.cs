@@ -8,24 +8,83 @@ namespace CSWinFormsUI
 {
     public class SelectDatabaseDialog : Form
     {
-        private readonly TextBox _txtDb = new TextBox { Left = 14, Top = 36, Width = 250 };
-        public string DatabaseName => _txtDb.Text.Trim();
+        private readonly TextBox _txtServer = new TextBox { Left = 14, Top = 30, Width = 266 };
+        private readonly TextBox _txtDb = new TextBox { Left = 14, Top = 74, Width = 266 };
+        private readonly ComboBox _cmbAuthMode = new ComboBox
+        {
+            Left = 14,
+            Top = 118,
+            Width = 266,
+            DropDownStyle = ComboBoxStyle.DropDownList
+        };
+        private readonly Label _lblUser = new Label { Text = "Username:", Left = 14, Top = 148, AutoSize = true };
+        private readonly TextBox _txtUser = new TextBox { Left = 14, Top = 166, Width = 266 };
+        private readonly Label _lblPass = new Label { Text = "Password:", Left = 14, Top = 194, AutoSize = true };
+        private readonly TextBox _txtPass = new TextBox { Left = 14, Top = 212, Width = 266, UseSystemPasswordChar = true };
 
-        public SelectDatabaseDialog(string title, string prompt, string defaultValue, string okText, string cancelText)
+        public string ServerInstance => _txtServer.Text.Trim();
+        public string DatabaseName => _txtDb.Text.Trim();
+        public bool UseWindowsAuth => _cmbAuthMode.SelectedIndex == 0;
+        public string SqlUsername => _txtUser.Text.Trim();
+        public string SqlPassword => _txtPass.Text;
+
+        public SelectDatabaseDialog(
+            string title,
+            string prompt,
+            string defaultServer,
+            string defaultDb,
+            bool defaultWindowsAuth,
+            string defaultUsername,
+            string defaultPassword,
+            string okText,
+            string cancelText)
         {
             Text = title;
             FormBorderStyle = FormBorderStyle.FixedDialog;
             StartPosition = FormStartPosition.CenterParent;
-            ClientSize = new Size(278, 112);
+            ClientSize = new Size(294, 286);
             MinimizeBox = MaximizeBox = false;
             ShowInTaskbar = false;
-            _txtDb.Text = defaultValue ?? "CSDL_QLSV";
 
-            var ok = new Button { Text = okText, Left = 108, Top = 70, Width = 75, DialogResult = DialogResult.OK };
-            var cancel = new Button { Text = cancelText, Left = 189, Top = 70, Width = 75, DialogResult = DialogResult.Cancel };
-            Controls.AddRange(new Control[] { new Label { Text = prompt, Left = 14, Top = 12, AutoSize = true }, _txtDb, ok, cancel });
+            _txtServer.Text = string.IsNullOrWhiteSpace(defaultServer) ? "localhost" : defaultServer;
+            _txtDb.Text = string.IsNullOrWhiteSpace(defaultDb) ? "CSDL_QLSV" : defaultDb;
+
+            _cmbAuthMode.Items.AddRange(new object[] { "Windows Authentication", "SQL Server Authentication" });
+            _cmbAuthMode.SelectedIndex = defaultWindowsAuth ? 0 : 1;
+            _cmbAuthMode.SelectedIndexChanged += (s, e) => UpdateAuthControls();
+
+            _txtUser.Text = defaultUsername ?? "";
+            _txtPass.Text = defaultPassword ?? "";
+            UpdateAuthControls();
+
+            var ok = new Button { Text = okText, Left = 124, Top = 246, Width = 75, DialogResult = DialogResult.OK };
+            var cancel = new Button { Text = cancelText, Left = 205, Top = 246, Width = 75, DialogResult = DialogResult.Cancel };
+
+            Controls.AddRange(new Control[]
+            {
+            new Label { Text = "Server / Instance:", Left = 14, Top = 10, AutoSize = true },
+            _txtServer,
+            new Label { Text = prompt, Left = 14, Top = 54, AutoSize = true },
+            _txtDb,
+            new Label { Text = "Authentication:", Left = 14, Top = 98, AutoSize = true },
+            _cmbAuthMode,
+            _lblUser,
+            _txtUser,
+            _lblPass,
+            _txtPass,
+            ok,
+            cancel
+            });
+
             AcceptButton = ok;
             CancelButton = cancel;
+        }
+
+        private void UpdateAuthControls()
+        {
+            bool sqlAuth = !UseWindowsAuth;
+            _lblUser.Enabled = _txtUser.Enabled = sqlAuth;
+            _lblPass.Enabled = _txtPass.Enabled = sqlAuth;
         }
     }
 
