@@ -21,6 +21,49 @@ class InputSanitizer {
     }
 }
 
+record ApiError(int status, String error) {}
+final class SqlErrorMapper {
+    private SqlErrorMapper() {}
+    static ResponseEntity<ApiError> toResponse(RuntimeException ex) {
+        SQLException sqlEx = findSqlException(ex);
+        if (sqlEx == null) {
+            String msg = ex.getMessage() != null ? ex.getMessage() : "Unexpected server error";
+            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
+                    .body(new ApiError(500, msg));
+        }
+
+        int code = sqlEx.getErrorCode();
+        HttpStatus status;
+        String prefix;
+
+        if (code == 2627 || code == 2601) {
+            status = HttpStatus.CONFLICT;
+            prefix = "Duplicate key / unique constraint";
+        } else if (code == 547) {
+            status = HttpStatus.CONFLICT;
+            prefix = "Foreign key constraint";
+        } else if (code == 515) {
+            status = HttpStatus.BAD_REQUEST;
+            prefix = "Missing required (NOT NULL) field";
+        } else {
+            status = HttpStatus.INTERNAL_SERVER_ERROR;
+            prefix = "SQL Server error " + code;
+        }
+
+        return ResponseEntity.status(status)
+                .body(new ApiError(status.value(), prefix + ": " + sqlEx.getMessage()));
+    }
+
+    private static SQLException findSqlException(Throwable t) {
+        while (t != null) {
+            if (t instanceof SQLException) {
+                return (SQLException) t;
+            }
+            t = t.getCause();
+        }
+        return null;
+    }
+}
 @RestController
 @RequestMapping("/api/khoa")
 class KhoaController {
@@ -79,6 +122,11 @@ class KhoaController {
         if (cleanId == null) return ResponseEntity.badRequest().build();
         int deleted = db.executeUpdate("DELETE FROM KHOA WHERE MAKHOA = ?", cleanId);
         return deleted > 0 ? ResponseEntity.noContent().build() : ResponseEntity.notFound().build();
+    }
+
+    @ExceptionHandler(RuntimeException.class)
+    public ResponseEntity<ApiError> handleRuntime(RuntimeException ex) {
+        return SqlErrorMapper.toResponse(ex);
     }
 }
 
@@ -140,6 +188,11 @@ class NganhController {
         if (cleanId == null) return ResponseEntity.badRequest().build();
         int deleted = db.executeUpdate("DELETE FROM NGANH WHERE MANGANH = ?", cleanId);
         return deleted > 0 ? ResponseEntity.noContent().build() : ResponseEntity.notFound().build();
+    }
+
+    @ExceptionHandler(RuntimeException.class)
+    public ResponseEntity<ApiError> handleRuntime(RuntimeException ex) {
+        return SqlErrorMapper.toResponse(ex);
     }
 }
 
@@ -206,6 +259,11 @@ class LopController {
         int deleted = db.executeUpdate("DELETE FROM LOP WHERE MALOP = ?", cleanId);
         return deleted > 0 ? ResponseEntity.noContent().build() : ResponseEntity.notFound().build();
     }
+
+    @ExceptionHandler(RuntimeException.class)
+    public ResponseEntity<ApiError> handleRuntime(RuntimeException ex) {
+        return SqlErrorMapper.toResponse(ex);
+    }
 }
 
 @RestController
@@ -268,6 +326,11 @@ class MonController {
         if (cleanId == null) return ResponseEntity.badRequest().build();
         int deleted = db.executeUpdate("DELETE FROM MON WHERE MAMON = ?", cleanId);
         return deleted > 0 ? ResponseEntity.noContent().build() : ResponseEntity.notFound().build();
+    }
+
+    @ExceptionHandler(RuntimeException.class)
+    public ResponseEntity<ApiError> handleRuntime(RuntimeException ex) {
+        return SqlErrorMapper.toResponse(ex);
     }
 }
 
@@ -382,6 +445,11 @@ class HssvController {
         int deleted = db.executeUpdate("DELETE FROM HSSV WHERE MSV = ?", cleanMsv);
         return deleted > 0 ? ResponseEntity.noContent().build() : ResponseEntity.notFound().build();
     }
+
+    @ExceptionHandler(RuntimeException.class)
+    public ResponseEntity<ApiError> handleRuntime(RuntimeException ex) {
+        return SqlErrorMapper.toResponse(ex);
+    }
 }
 
 @RestController
@@ -491,5 +559,10 @@ class DiemController {
 
         int deleted = db.executeUpdate("DELETE FROM DIEM WHERE MSV = ? AND MAMON = ?", cleanMsv, cleanMaMon);
         return deleted > 0 ? ResponseEntity.noContent().build() : ResponseEntity.notFound().build();
+    }
+
+    @ExceptionHandler(RuntimeException.class)
+    public ResponseEntity<ApiError> handleRuntime(RuntimeException ex) {
+        return SqlErrorMapper.toResponse(ex);
     }
 }

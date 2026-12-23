@@ -14,11 +14,12 @@ namespace CSWinFormsUI
     {
         private readonly string[] _tables = { "KHOA", "NGANH", "LOP", "MON", "HSSV", "DIEM" };
         private DataTable _currentTable;
-        private string _currentTableName = "KHOA";
+        private string _currentTableName = "null";
         private bool _suppressSelectionPrompt;
-        private string _currentDbName = "CSDL_QLSV";
+        private string _currentDbName = "null";
         private string _lang = "en";
         private string _sortExpression = "";
+        private readonly string _currentUser;
 
         private string _filterCol = "*";
         private int _filterOpIndex = 0;
@@ -28,18 +29,32 @@ namespace CSWinFormsUI
         private string _sqlUsername = "";
         private string _sqlPassword = "";
         private Process _backendProcess;
-        public Form1()
+        public Form1(string currentUser = null)
         {
             InitializeComponent();
+            _currentUser = currentUser;
+            if (mnuToggleEdit != null)
+                mnuToggleEdit.Checked = true;
+            if (mnuConfirmClose != null)
+                mnuConfirmClose.Checked = true;
             this.MaximizeBox = !mnuLockFullScreen.Checked;
+            _currentDbName = null;
+            _currentTableName = null;
+            _currentTable = null;
+            dgvData.DataSource = null;
+            UpdateDatabaseMenuState();
+            UpdateWindowTitle();
         }
 
         private async void Form1_Load(object sender, EventArgs e)
         {
             SetLanguage(_lang);
             UpdateTableMenuChecks();
-            await EnsureBackendRunningAsync();
-            await LoadSelectedTableAsync();
+            UpdateDatabaseMenuState();
+            UpdateWindowTitle();
+
+            // Intentionally empty on launch: wait for File -> Select Database...
+            await Task.CompletedTask;
         }
 
         // --- File & Options ---
@@ -61,9 +76,15 @@ namespace CSWinFormsUI
                 {
                     _currentServer = string.IsNullOrWhiteSpace(dlg.ServerInstance) ? "localhost" : dlg.ServerInstance;
                     _currentDbName = dlg.DatabaseName;
+                    if (string.IsNullOrWhiteSpace(_currentTableName))
+                    {
+                        _currentTableName = "KHOA";
+                        UpdateTableMenuChecks();
+                    }
                     _useWindowsAuth = dlg.UseWindowsAuth;
                     _sqlUsername = _useWindowsAuth ? "" : dlg.SqlUsername;
                     _sqlPassword = _useWindowsAuth ? "" : dlg.SqlPassword;
+                    UpdateDatabaseMenuState();
                     UpdateWindowTitle();
 
                     StopBackendProcessIfOwned();
@@ -72,7 +93,93 @@ namespace CSWinFormsUI
                 }
             }
         }
+        private async void mnuCloseDb_Click(object sender, EventArgs e)
+        {
+            if (string.IsNullOrWhiteSpace(_currentDbName))
+                return;
 
+            if (HasPendingChanges())
+            {
+                var result = MessageBox.Show(
+                    T("Save changes before closing the database?",
+                      "Lưu thay đổi trước khi đóng cơ sở dữ liệu?",
+                      "關閉資料庫前要先儲存變更嗎？"),
+                    T("Unsaved Changes", "Thay đổi chưa lưu", "未儲存的變更"),
+                    MessageBoxButtons.YesNoCancel,
+                    MessageBoxIcon.Warning);
+
+                if (result == DialogResult.Cancel)
+                    return;
+
+                if (result == DialogResult.Yes)
+                {
+                    bool saved = await SaveChangesCoreAsync();
+                    if (!saved)
+                        return; // Keep DB open so the user doesn't lose failed edits
+                }
+            }
+
+            _currentDbName = null;
+            _currentTableName = null;
+            _currentTable = null;
+            _sortExpression = "";
+            _filterVal = "";
+
+            dgvData.DataSource = null;
+            UpdateTableMenuChecks();
+            UpdateDatabaseMenuState();
+            UpdateWindowTitle();
+
+            StopBackendProcessIfOwned();
+        }
+        private async Task<bool> SaveChangesCoreAsync()
+        {
+            if (_currentTable == null)
+                return true;
+            if (!EnsureDatabaseAndTableSelected())
+                return false;
+
+            dgvData.EndEdit();
+
+            DataTable changes = _currentTable.GetChanges();
+            if (changes == null)
+                return true;
+
+            SetControlsEnabled(false);
+            this.Text = T("Saving changes...", "Đang lưu thay đổi...", "正在儲存變更...");
+
+            try
+            {
+                string tableName = _currentTable.TableName;
+
+                foreach (DataRow row in changes.Select(null, null, DataViewRowState.Deleted))
+                    await DeleteRowInApiAsync(tableName, row);
+
+                foreach (DataRow row in changes.Select(null, null, DataViewRowState.Added))
+                    await CreateRowInApiAsync(tableName, row);
+
+                foreach (DataRow row in changes.Select(null, null, DataViewRowState.ModifiedCurrent))
+                    await UpdateRowInApiAsync(tableName, row);
+
+                _currentTable.AcceptChanges();
+                UpdateWindowTitle();
+                return true;
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(
+                    $"{T("Save failed", "Lưu thất bại", "儲存失敗")}: {ex.Message}\n{T("Local changes remain staged.", "Các thay đổi cục bộ vẫn được giữ lại.", "本機變更仍保留在暫存中。")}",
+                    T("Error", "Lỗi", "錯誤"),
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Error);
+                UpdateWindowTitle();
+                return false;
+            }
+            finally
+            {
+                SetControlsEnabled(true);
+            }
+        }
         private void mnuLangEn_Click(object sender, EventArgs e) => SetLanguage("en");
         private void mnuLangVi_Click(object sender, EventArgs e) => SetLanguage("vi");
         private void mnuLangZhTw_Click(object sender, EventArgs e) => SetLanguage("zh-TW");
@@ -91,7 +198,7 @@ namespace CSWinFormsUI
                     T("Are you sure you want to close the application?",
                       "Bạn có chắc muốn đóng ứng dụng không?",
                       "確定要關閉應用程式嗎？"),
-                    T("Confirm Close", "Xác nhận đóng", "確認關閉"),
+                    T("Confirm exit", "Xác nhận đóng", "確認退岀"),
                     MessageBoxButtons.YesNo,
                     MessageBoxIcon.Question);
 
@@ -113,20 +220,21 @@ namespace CSWinFormsUI
             mnuLangZhTw.Checked = lang == "zh-TW";
 
             mnuFile.Text = T("&File", "&Tệp", "檔案(&F)");
-            mnuSelectDb.Text = T("Select Database...", "Chọn cơ sở dữ liệu...", "選擇資料庫...");
+            mnuSelectDb.Text = T("Select Database", "Chọn cơ sở dữ liệu", "選擇資料庫");
+            mnuCloseDb.Text = T("Close Database", "Đóng cơ sở dữ liệu", "關閉資料庫");
             mnuOptions.Text = T("Options", "Tùy chọn", "選項");
             mnuLang.Text = T("Language", "Ngôn ngữ", "語言");
-            mnuConfirmClose.Text = T("Confirm when closing (X)", "Xác nhận khi đóng (X)", "關閉視窗時確認 (X)");
-            mnuLockFullScreen.Text = T("Lock Full-Screen", "Khóa toàn màn hình", "鎖定全螢幕");
-            mnuExit.Text = T("Exit", "Thoát", "結束");
+            mnuConfirmClose.Text = T("Confirm upon exit (X)", "Xác nhận khi đóng (X)", "關閉視窗時確認 (X)");
+            mnuLockFullScreen.Text = T("Lock Maximize", "Khóa phóng to", "螢幕縮放鎖定");
+            mnuExit.Text = T("Exit", "Thoát", "退岀");
 
             mnuEdit.Text = T("&Edit", "&Chỉnh sửa", "編輯(&E)");
-            mnuFilterSearch.Text = T("Filter / Search...", "Lọc / Tìm kiếm...", "篩選 / 搜尋...");
-            mnuClearFilterSort.Text = T("Clear Filter & Sort", "Xóa lọc & sắp xếp", "清除篩選與排序");
-            mnuAddRow.Text = T("Add Row...", "Thêm dòng...", "新增列...");
-            mnuDeleteRow.Text = T("Delete Row...", "Xóa dòng...", "刪除列...");
+            mnuFilterSearch.Text = T("Filter", "Lọc", "篩選");
+            mnuClearFilterSort.Text = T("Clear Filter", "Xóa bộ lọc", "清除篩選");
+            mnuAddRow.Text = T("Add Row", "Thêm dòng", "新增列");
+            mnuDeleteRow.Text = T("Delete Row", "Xóa dòng", "刪除列");
             mnuSaveChanges.Text = T("Save Changes", "Lưu thay đổi", "儲存變更");
-            mnuReload.Text = T("Reload / Discard", "Tải lại / Hủy", "重新載入 / 放棄");
+            mnuReload.Text = T("Discard Changes", "Hủy thay đổi", "放棄變更");
             mnuToggleEdit.Text = T("Enable Cell Editing", "Cho phép sửa ô", "啟用儲存格編輯");
 
             mnuView.Text = T("&View", "&Xem", "檢視(&V)");
@@ -163,7 +271,11 @@ namespace CSWinFormsUI
             if (_suppressSelectionPrompt || !(sender is ToolStripMenuItem item)) return;
             string nextTable = item.Text;
             if (string.IsNullOrEmpty(nextTable) || nextTable == _currentTableName) return;
-
+            if (string.IsNullOrWhiteSpace(_currentDbName))
+            {
+                EnsureDatabaseAndTableSelected();
+                return;
+            }
             if (HasPendingChanges())
             {
                 var result = MessageBox.Show(
@@ -204,12 +316,12 @@ namespace CSWinFormsUI
             var opLabels = new[]
             {
                 T("Contains", "Chứa", "包含"),
-                T("Equals", "Bằng", "等於"),
+                T("Equals", "Đẳng", "等於"),
                 T("Starts With", "Bắt đầu bằng", "開頭為")
             };
 
             using (var dlg = new FilterDialog(
-                T("Filter / Search", "Lọc / Tìm kiếm", "篩選 / 搜尋"),
+                T("Filter", "Lọc", "篩選"),
                 cols,
                 _filterCol,
                 _filterOpIndex,
@@ -481,15 +593,15 @@ namespace CSWinFormsUI
         private void mnuHowToUse_Click(object sender, EventArgs e)
         {
             MessageBox.Show(
-                T("1. Select a database via File -> Select Database... and pick a table under View.\n" +
-                  "2. Use Edit -> Filter / Search... or click column headers to filter and sort.\n" +
-                  "3. Use Edit -> Add Row..., Delete Row..., or enable cell editing, then Save Changes.",
-                  "1. Chọn cơ sở dữ liệu qua File -> Chọn cơ sở dữ liệu... và chọn bảng dưới View.\n" +
-                  "2. Dùng Edit -> Lọc / Tìm kiếm... hoặc bấm tiêu đề cột để lọc và sắp xếp.\n" +
-                  "3. Dùng Edit -> Thêm dòng..., Xóa dòng..., hoặc bật sửa ô, rồi bấm Lưu thay đổi.",
-                  "1. 從 File -> 選擇資料庫... 選擇資料庫，並從 View 切換資料表。\n" +
-                  "2. 使用 Edit -> 篩選 / 搜尋... 或點擊欄位標題進行篩選與排序。\n" +
-                  "3. 使用 Edit -> 新增列...、刪除列... 或啟用儲存格編輯，再按下儲存變更。"),
+                T("1. Select a database via File -> Select Database and pick a table under View. Use File -> Close Database to close the database connection.\n" +
+                  "2. Use Edit -> Filter or click column headers to filter. Use Edit -> Clear Filter to remove the filter.\n" +
+                  "3. Use Edit -> Add Row, Edit -> Delete Row, then Edit -> Save Changes. Use Edit -> Discard Changes to revert changes.",
+                  "1. Chọn cơ sở dữ liệu qua Tệp -> Chọn cơ sở dữ liệu và chọn bảng dưới Xem. Dùng Tệp -> Đóng cơ sở dữ liệu để hủy kết nối cơ sở dữ liệu.\n" +
+                  "2. Dùng Chỉnh sửa -> Lọc hoặc bấm tiêu đề cột để lọc. Dùng Chỉnh sửa -> Xóa bộ lọc để xóa bộ lọc.\n" +
+                  "3. Dùng Chỉnh sửa -> Thêm dòng, Chỉnh sửa -> Xóa dòng, rồi bấm Chỉnh sửa -> Lưu thay đổi. Dùng Chỉnh sửa -> Hủy thay đổi để hủy bỏ thay đổi.",
+                  "1. 從檔案 -> 選擇資料庫選擇資料庫，並從檢視切換資料表。使用檔案 -> 關閉資料庫關閉資料庫連線。\n" +
+                  "2. 使用編輯 -> 篩選或點擊欄位標題進行篩選。使用編輯 -> 清除篩選移除篩選。\n" +
+                  "3. 使用編輯 -> 新增列、編輯 -> 刪除列，再按編輯 -> 儲存變更。使用編輯 -> 放棄變更來撤銷變更。"),
                 T("How to Use", "Hướng dẫn sử dụng", "使用說明"),
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Information);
@@ -498,9 +610,9 @@ namespace CSWinFormsUI
         private void mnuAbout_Click(object sender, EventArgs e)
         {
             MessageBox.Show(
-                T("CSDL_QLSV WinForms Client (.NET Framework 4.7.2)\nConnected to Spring Boot REST API (http://localhost:8080).",
-                  "CSDL_QLSV WinForms Client (.NET Framework 4.7.2)\nKết nối tới Spring Boot REST API (http://localhost:8080).",
-                  "CSDL_QLSV WinForms 用戶端（.NET Framework 4.7.2）\n連線至 Spring Boot REST API（http://localhost:8080）。"),
+                T("Java Project C# Windows Forms Client (.NET Framework 4.7.2)\nVersion 1.2",
+                  "Dụng Hộ Đoan C# Windows Forms Đồ án Java (.NET Framework 4.7.2)\nPhiên bản 1.2",
+                  "爪哇圖案 C# WinForms 用戶端（.NET Framework 4.7.2）\n第1.2番本"),
                 T("About", "Giới thiệu", "關於"),
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Information);
@@ -510,7 +622,18 @@ namespace CSWinFormsUI
 
         private async Task LoadSelectedTableAsync()
         {
-            string tableName = _currentTableName ?? "KHOA";
+            if (string.IsNullOrWhiteSpace(_currentDbName))
+            {
+                _currentTable = null;
+                dgvData.DataSource = null;
+                UpdateWindowTitle();
+                return;
+            }
+
+            string tableName = string.IsNullOrWhiteSpace(_currentTableName) ? "KHOA" : _currentTableName;
+            _currentTableName = tableName;
+            UpdateTableMenuChecks();
+
             SetControlsEnabled(false);
             this.Text = $"{T("Loading", "Đang tải", "載入中")} {tableName}...";
 
@@ -709,7 +832,7 @@ namespace CSWinFormsUI
                 : _currentDbName;
 
             string mode = mnuToggleEdit.Checked
-                ? T("Edit", "Sửa", "編輯")
+                ? T("Edit Mode", "Chế độ sửa", "編輯制度")
                 : T("Read-Only", "Chỉ đọc", "唯讀");
 
             if (_currentTable == null)
@@ -734,6 +857,8 @@ namespace CSWinFormsUI
         {
             menuMain.Enabled = enabled;
             dgvData.Enabled = enabled;
+            if (enabled)
+                UpdateDatabaseMenuState();
         }
 
         private static string GetString(DataRow row, string col, DataRowVersion version = DataRowVersion.Current)
@@ -937,6 +1062,14 @@ namespace CSWinFormsUI
             {
                 return false;
             }
+        }
+        private void UpdateDatabaseMenuState()
+        {
+            bool hasDb = !string.IsNullOrWhiteSpace(_currentDbName);
+
+            if (mnuEdit != null) mnuEdit.Enabled = hasDb;
+            if (mnuView != null) mnuView.Enabled = hasDb;
+            if (mnuCloseDb != null) mnuCloseDb.Enabled = hasDb;
         }
     }
 }
